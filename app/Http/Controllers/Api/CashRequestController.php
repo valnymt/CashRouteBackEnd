@@ -25,7 +25,8 @@ use App\Http\Resources\MobileAssignmentResource;
  */
 class CashRequestController extends Controller
 {
-    /** GET /api/requests — any signed-in user. */
+
+/** GET /api/requests — branch-scoped request list. */
     public function index()
     {
         $user = auth()->user();
@@ -37,8 +38,16 @@ class CashRequestController extends Controller
             'auditLogs.user',
         ]);
 
-        // Makers can only see requests belonging to their assigned branch.
-        if ($user->role === 'Maker') {
+        $isGlobal = $user->role?->name === 'Super Admin'
+            || $user->branch?->is_hq;
+
+        if (!$isGlobal) {
+            abort_if(
+                !$user->branch_id,
+                403,
+                'Your account has no assigned branch.'
+            );
+
             $query->where('branch_id', $user->branch_id);
         }
 
@@ -46,20 +55,31 @@ class CashRequestController extends Controller
             $query->orderByDesc('id')->get()
         );
     }
-
-    /** GET /api/requests/{reference} */
+  
+/** GET /api/requests/{reference} — branch-scoped request detail. */
     public function show(string $reference)
     {
-        $r = $this->find($reference);
-
         $user = auth()->user();
 
-        // Prevent Makers from viewing requests from other branches.
-        if (
-            $user->role === 'Maker' &&
-            $r->branch_id !== $user->branch_id
-        ) {
-            abort(403, 'You are not authorized to view this request.');
+        $r = $this->find($reference);
+
+        // Super Admin and HQ staff can view requests from all branches.
+        $isGlobal = $user->role?->name === 'Super Admin'
+            || $user->branch?->is_hq;
+
+        // Other portal users can only view requests from their own branch.
+        if (!$isGlobal) {
+            abort_if(
+                !$user->branch_id,
+                403,
+                'Your account has no assigned branch.'
+            );
+
+            abort_unless(
+                (int) $r->branch_id === (int) $user->branch_id,
+                403,
+                'You are not authorized to view this request.'
+            );
         }
 
         return new CashRequestResource($r);
