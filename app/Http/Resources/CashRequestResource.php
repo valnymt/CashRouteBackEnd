@@ -56,16 +56,49 @@ class CashRequestResource extends JsonResource
     private function buildTimeline(): array
     {
         if ($this->auditLogs->isNotEmpty()) {
-            return $this->auditLogs->map(function ($log) {
+            $items = $this->auditLogs->map(function ($log) {
                 return [
                     'label' => $this->labelFor($log),
                     'by' => $log->user?->name ?? '—',
                     'at' => $log->created_at?->toIso8601String(),
+                    'gps' => AuditLogResource::coordinates($log->lat, $log->lng),
                 ];
-            })->values()->all();
+            });
+        } else {
+            $items = collect($this->syntheticTimeline());
         }
 
-        return $this->syntheticTimeline();
+        if ($this->resource->relationLoaded('verifiedHandoverOtps')) {
+            foreach ($this->verifiedHandoverOtps as $otp) {
+                $attempt = $otp->attemptLogs->first();
+                $items->push([
+                    'label' => $otp->stage === 'pickup' ? 'Pickup OTP verified' : 'Drop-off OTP verified',
+                    'by' => $attempt?->user?->name ?? '—',
+                    'at' => $otp->verified_at->toIso8601String(),
+                    'gps' => AuditLogResource::coordinates($attempt?->lat, $attempt?->lng),
+                ]);
+            }
+        }
+
+        $proof = $this->resource->relationLoaded('handoverProofs') ? $this->handoverProofs->first() : null;
+        if ($proof?->submitted_at) {
+            $items->push([
+                'label' => 'Proof of delivery submitted',
+                'by' => $proof->submittedBy?->name ?? '—',
+                'at' => $proof->submitted_at->toIso8601String(),
+                'gps' => AuditLogResource::coordinates($proof->lat, $proof->lng),
+            ]);
+        }
+        if ($this->completed_at && !$items->contains(fn ($event) => $event['label'] === 'Completed')) {
+            $items->push([
+                'label' => 'Completed',
+                'by' => $proof?->submittedBy?->name ?? '—',
+                'at' => $this->completed_at->toIso8601String(),
+                'gps' => AuditLogResource::coordinates($proof?->lat, $proof?->lng),
+            ]);
+        }
+
+        return $items->sortBy(fn ($event) => strtotime($event['at']))->values()->all();
     }
 
     /** Build a plausible timeline from the stored timestamps when audit_logs is empty. */
@@ -120,6 +153,8 @@ class CashRequestResource extends JsonResource
                 ? 'Cancelled by Checker' . (isset($details['reason']) ? ' — ' . $details['reason'] : '')
                 : 'Cancelled by Maker' . (isset($details['reason']) ? ' — ' . $details['reason'] : ''),
             'accept' => 'Team accepted',
+            'arrival.pickup' => 'Arrived at pickup',
+            'arrival.dropoff' => 'Arrived at drop-off',
             'in_transit' => 'In transit',
             'completed' => 'Completed',
             'otp.verified' => 'OTP verified · ' . ($details['stage'] ?? ''),

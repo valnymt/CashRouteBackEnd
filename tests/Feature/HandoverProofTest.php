@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +21,7 @@ class HandoverProofTest extends TestCase
         $tables = [
             'users' => 'id integer primary key, name text',
             'audit_logs' => 'id integer primary key, cash_request_id integer, user_id integer, action text, details text, created_at text',
-            'otp_attempts' => 'id integer primary key, otp_id integer, user_id integer, is_success boolean, attempted_at text',
+            'otp_attempts' => 'id integer primary key, otp_id integer, user_id integer, is_success boolean, lat decimal, lng decimal, attempted_at text',
             'cash_requests' => 'id integer primary key, reference text, amount decimal, status text, completed_at text, updated_at text',
             'trips' => 'id integer primary key, cash_request_id integer, team_id integer, status text, accepted_at text, completed_at text, is_on_time boolean, updated_at text',
             'teams' => 'id integer primary key, status text, updated_at text',
@@ -53,7 +54,7 @@ class HandoverProofTest extends TestCase
 
             public function hasPermission(string $code): bool
             {
-                return $code === ($this->is_delivery_member ? 'handover.perform' : 'reports.view');
+                return $this->is_delivery_member ? $code === 'handover.perform' : in_array($code, ['reports.view', 'audit.view'], true);
             }
         };
         $user->id = 1;
@@ -71,7 +72,7 @@ class HandoverProofTest extends TestCase
         DB::table('otps')->insert([
             'cash_request_id' => 1, 'stage' => 'dropoff', 'status' => 'verified', 'verified_at' => now(),
         ]);
-        DB::table('otp_attempts')->insert(['otp_id' => 1, 'user_id' => 2, 'is_success' => true, 'attempted_at' => now()]);
+        DB::table('otp_attempts')->insert(['otp_id' => 1, 'user_id' => 2, 'is_success' => true, 'lat' => 16.8, 'lng' => 96.1, 'attempted_at' => now()]);
         $submit()->assertCreated()->assertJsonPath('status', 'completed');
         $this->assertDatabaseHas('teams', ['id' => 1, 'status' => 'available']);
 
@@ -98,6 +99,7 @@ class HandoverProofTest extends TestCase
         $this->getJson('/api/trips/REQ-TEST')->assertForbidden();
         $this->getJson($image)->assertForbidden();
         $user->is_delivery_member = false;
+        $user->setRelation('branch', new Branch(['is_hq' => true]));
         $this->getJson('/api/trips/REQ-TEST')->assertOk()->assertJsonPath('data.teamRoster', null);
 
         $snapshot = [
@@ -122,5 +124,8 @@ class HandoverProofTest extends TestCase
             ->assertJsonFragment(['kind' => 'completed', 'actor' => 'Proof submitter']);
         $this->get($image)->assertOk()->assertHeader('Content-Type', 'image/png');
         $this->get('/api/trips/REQ-TEST/proof-of-delivery/signature')->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->getJson('/api/audit-logs')->assertOk()
+            ->assertJsonFragment(['id' => 'OTP-1', 'event' => 'Drop-off OTP verified', 'actor' => 'OTP verifier', 'gps' => '16.8, 96.1'])
+            ->assertJsonFragment(['id' => 'POD-1', 'event' => 'Proof of delivery submitted', 'actor' => 'Proof submitter']);
     }
 }

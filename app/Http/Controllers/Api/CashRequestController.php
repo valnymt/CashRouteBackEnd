@@ -36,6 +36,9 @@ class CashRequestController extends Controller
             'creator',
             'trip',
             'auditLogs.user',
+            'verifiedHandoverOtps.attemptLogs' => fn ($query) => $query
+                ->where('is_success', true)->latest('attempted_at')->latest('id')->with('user'),
+            'handoverProofs' => fn ($query) => $query->where('stage', 'dropoff')->latest('id')->limit(1)->with('submittedBy'),
         ]);
 
         $isGlobal = $user->role?->name === 'Super Admin'

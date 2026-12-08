@@ -73,8 +73,11 @@ public function trips(Request $request)
             $q->whereNotNull('completed_at');
         }
     } else {
-        // Keep existing Admin Portal behavior.
         $q->whereNotNull('completed_at');
+        if ($user->role?->name !== 'Super Admin' && !$user->branch?->is_hq) {
+            abort_if(!$user->branch_id, 403, 'Your account has no assigned branch.');
+            $q->whereHas('cashRequest', fn ($query) => $query->where('branch_id', $user->branch_id));
+        }
     }
 
     if ($request->filled('status')) {

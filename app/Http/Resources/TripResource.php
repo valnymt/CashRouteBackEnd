@@ -54,6 +54,7 @@ class TripResource extends JsonResource
         $proof = $cr?->relationLoaded('handoverProofs') ? $cr->handoverProofs->first() : null;
         $includeActors = $cr?->relationLoaded('auditLogs');
         $actors = [];
+        $coordinates = [];
         $roster = null;
         if ($includeActors) {
             $assignment = $cr->auditLogs->last(fn ($entry) => in_array($entry->action, ['assign', 'reassign'], true));
@@ -62,22 +63,35 @@ class TripResource extends JsonResource
                 $roster = $snapshot;
             }
 
-            $auditActor = fn ($action, $at) => $at ? $cr->auditLogs->last(fn ($entry) =>
+            $auditEvent = fn ($action, $at) => $at ? $cr->auditLogs->last(fn ($entry) =>
                 $entry->action === $action
                 && ($entry->details['at'] ?? $entry->created_at?->toIso8601String()) === $at->toIso8601String()
-            )?->user?->name : null;
-            $otpActor = fn ($stage) => $verifiedOtps->get($stage)?->attemptLogs->first()?->user?->name;
+            ) : null;
+            $otpAttempt = fn ($stage) => $verifiedOtps->get($stage)?->attemptLogs->first();
+            $acceptance = $auditEvent('accept', $this->accepted_at);
+            $pickupArrival = $auditEvent('arrival.pickup', $this->arrived_pickup_at);
+            $dropoffArrival = $auditEvent('arrival.dropoff', $this->arrived_dropoff_at);
+            $pickupAttempt = $otpAttempt('pickup');
+            $dropoffAttempt = $otpAttempt('dropoff');
+            $coordinates = [
+                'accepted' => $acceptance,
+                'pickup_arrival' => $pickupArrival,
+                'dropoff_arrival' => $dropoffArrival,
+                'pickup_verified' => $pickupAttempt,
+                'dropoff_verified' => $dropoffAttempt,
+                'completed' => $proof,
+            ];
 
             $actors = [
                 'request_created' => $cr->creator?->name,
                 'request_approved' => $cr->approver?->name,
                 'assigned' => $this->assignedBy?->name,
-                'accepted' => $auditActor('accept', $this->accepted_at),
-                'pickup_arrival' => $auditActor('arrival.pickup', $this->arrived_pickup_at),
-                'pickup_verified' => $otpActor('pickup'),
-                'departed' => $started && $pickupVerified && $started->equalTo($pickupVerified) ? $otpActor('pickup') : null,
-                'dropoff_arrival' => $auditActor('arrival.dropoff', $this->arrived_dropoff_at),
-                'dropoff_verified' => $otpActor('dropoff'),
+                'accepted' => $acceptance?->user?->name,
+                'pickup_arrival' => $pickupArrival?->user?->name,
+                'pickup_verified' => $pickupAttempt?->user?->name,
+                'departed' => $started && $pickupVerified && $started->equalTo($pickupVerified) ? $pickupAttempt?->user?->name : null,
+                'dropoff_arrival' => $dropoffArrival?->user?->name,
+                'dropoff_verified' => $dropoffAttempt?->user?->name,
                 'completed' => $proof?->submittedBy?->name,
                 'cancelled' => $cr->canceller?->name,
             ];
@@ -101,7 +115,10 @@ class TripResource extends JsonResource
                 'kind' => $event[0],
                 'label' => $event[1],
                 'at' => $event[2]->toIso8601String(),
-            ] + ($includeActors ? ['actor' => $actors[$event[0]] ?? null] : []))
+            ] + ($includeActors ? [
+                'actor' => $actors[$event[0]] ?? null,
+                'gps' => AuditLogResource::coordinates($coordinates[$event[0]]->lat ?? null, $coordinates[$event[0]]->lng ?? null),
+            ] : []))
             ->values();
 
         return [

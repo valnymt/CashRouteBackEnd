@@ -19,11 +19,17 @@ class AuditLogResource extends JsonResource
         'in_transit'   => 'In Transit',
         'completed'    => 'Completed',
         'delivered'    => 'Completed',
-        'accept'       => 'In Transit',
+        'accept'       => 'Team accepted',
+        'reassign'     => 'Reassign',
         'arrival.pickup' => 'Pickup arrival',
         'arrival.dropoff' => 'Drop-off arrival',
         'otp.verified' => 'In Transit',
     ];
+
+    public static function coordinates(?float $lat, ?float $lng): ?string
+    {
+        return $lat !== null && $lng !== null ? "$lat, $lng" : null;
+    }
 
     public function toArray(Request $request): array
     {
@@ -33,8 +39,9 @@ class AuditLogResource extends JsonResource
             'event'     => self::EVENT[$this->action] ?? ucfirst(str_replace('.', ' ', $this->action)),
             'requestId' => $this->cashRequest?->reference ?? '',
             'userId'    => $this->user?->employee_id ?? '',
+            'actor'     => $this->user?->name,
             'source'    => $this->source === 'mobile' ? 'Mobile app' : 'Web portal',
-            'gps'       => ($this->lat !== null && $this->lng !== null) ? "{$this->lat}, {$this->lng}" : null,
+            'gps'       => self::coordinates($this->lat, $this->lng),
         ];
     }
 }
