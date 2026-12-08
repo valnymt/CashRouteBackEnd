@@ -29,7 +29,7 @@ class AuditLogResource extends JsonResource
     {
         return [
             'id'        => 'A-' . str_pad((string) $this->id, 4, '0', STR_PAD_LEFT),
-            'at'        => $this->created_at?->format('Y-m-d\TH:i:s.v\Z'),
+            'at'        => $this->created_at?->format('Y-m-d\TH:i:s.vP'),
             'event'     => self::EVENT[$this->action] ?? ucfirst(str_replace('.', ' ', $this->action)),
             'requestId' => $this->cashRequest?->reference ?? '',
             'userId'    => $this->user?->employee_id ?? '',
