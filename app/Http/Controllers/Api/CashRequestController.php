@@ -158,7 +158,7 @@ class CashRequestController extends Controller
     {
         $r = $this->find($reference);
         $me = $request->user();
-        $byChecker = in_array($r->status, ['approved', 'assigned', 'reassigned'], true);
+        $byChecker = in_array($r->status, ['approved', 'assigned', 'reassigned', 'in_transit'], true);
 
         if ($byChecker) {
             abort_unless($me->hasPermission('requests.cancel_approved'), 403, 'Only Checkers can cancel an approved request.');
@@ -176,6 +176,10 @@ class CashRequestController extends Controller
         }
 
         DB::transaction(function () use ($r, $me, $byChecker, $reason) {
+            $r = CashRequest::whereKey($r->id)->lockForUpdate()->firstOrFail();
+            $cancellable = $byChecker ? ['approved', 'assigned', 'reassigned', 'in_transit'] : ['pending'];
+            abort_unless(in_array($r->status, $cancellable, true), 409, 'This request can no longer be cancelled.');
+
             // Checker cancel frees the assigned team (and ends the trip, if any).
             if ($byChecker && $r->trip) {
                 $assignedTeam = Team::with('members')->find($r->trip->team_id);
@@ -189,13 +193,12 @@ class CashRequestController extends Controller
                         'body' => "{$r->reference} has been cancelled. You no longer need to deliver this request.",
                         'link' => null,
                     ]);
-            
-                    $assignedTeam->update(['status' => 'available']);
                 }
             
                 Trip::where('id', $r->trip->id)->update([
                     'status' => 'cancelled',
                 ]);
+                $assignedTeam?->releaseIfIdle();
             }
 
             $r->update([
@@ -463,7 +466,8 @@ class CashRequestController extends Controller
                 'Only the assigned team leader can accept this request.');
 
             $acceptedAt = now();
-            $trip->update(['accepted_at' => $acceptedAt]);
+            $trip->update(['accepted_at' => $acceptedAt, 'status' => 'in_transit']);
+            $r->update(['status' => 'in_transit']);
             Audit::log('accept', $r, ['leader' => $me->name, 'at' => $acceptedAt->toIso8601String()], 'mobile');
             $body = "{$me->name} accepted {$r->reference} for {$team->name}.";
             DeliveryNotifications::send($team->members()->where('users.id', '!=', $me->id)->pluck('users.id'), [
@@ -594,7 +598,7 @@ public function myAssignments()
     // Return only requests assigned to teams this user belongs to.
     // Do not filter by the user's registered branch.
     $requests = \App\Models\CashRequest::query()
-        ->with(['branch', 'trip.team.members.role'])
+        ->with(['branch', 'trip.team.members.role', 'verifiedHandoverOtps'])
         ->whereIn('status', [
             'assigned',
             'reassigned',

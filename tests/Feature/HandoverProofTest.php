@@ -22,8 +22,8 @@ class HandoverProofTest extends TestCase
             'users' => 'id integer primary key, name text',
             'audit_logs' => 'id integer primary key, cash_request_id integer, user_id integer, action text, details text, created_at text',
             'otp_attempts' => 'id integer primary key, otp_id integer, user_id integer, is_success boolean, lat decimal, lng decimal, attempted_at text',
-            'cash_requests' => 'id integer primary key, reference text, amount decimal, status text, completed_at text, updated_at text',
-            'trips' => 'id integer primary key, cash_request_id integer, team_id integer, status text, accepted_at text, completed_at text, is_on_time boolean, updated_at text',
+            'cash_requests' => 'id integer primary key, reference text, branch_id integer, amount decimal, status text, completed_at text, updated_at text',
+            'trips' => 'id integer primary key, cash_request_id integer, team_id integer, status text, accepted_at text, completed_at text, is_on_time boolean, created_at text, updated_at text',
             'teams' => 'id integer primary key, status text, updated_at text',
             'branches' => 'id integer primary key, is_hq boolean',
             'trip_locations' => 'id integer primary key, trip_id integer, recorded_at text',
@@ -36,7 +36,7 @@ class HandoverProofTest extends TestCase
             DB::statement("create table {$table} ({$columns})");
         }
         DB::table('users')->insert([['id' => 1, 'name' => 'Proof submitter'], ['id' => 2, 'name' => 'OTP verifier']]);
-        DB::table('cash_requests')->insert(['id' => 1, 'reference' => 'REQ-TEST', 'amount' => 250000, 'status' => 'in_transit']);
+        DB::table('cash_requests')->insert(['id' => 1, 'reference' => 'REQ-TEST', 'branch_id' => 2, 'amount' => 250000, 'status' => 'in_transit']);
         DB::table('teams')->insert(['id' => 1, 'status' => 'on_trip']);
         DB::table('branches')->insert(['id' => 1, 'is_hq' => true]);
         DB::table('team_members')->insert(['team_id' => 1, 'user_id' => 1]);
@@ -98,6 +98,7 @@ class HandoverProofTest extends TestCase
         $user->id = 2;
         $this->getJson('/api/trips/REQ-TEST')->assertForbidden();
         $this->getJson($image)->assertForbidden();
+        $this->getJson('/api/reports/summary')->assertForbidden();
         $user->is_delivery_member = false;
         $user->setRelation('branch', new Branch(['is_hq' => true]));
         $this->getJson('/api/trips/REQ-TEST')->assertOk()->assertJsonPath('data.teamRoster', null);
@@ -124,6 +125,18 @@ class HandoverProofTest extends TestCase
             ->assertJsonFragment(['kind' => 'completed', 'actor' => 'Proof submitter']);
         $this->get($image)->assertOk()->assertHeader('Content-Type', 'image/png');
         $this->get('/api/trips/REQ-TEST/proof-of-delivery/signature')->assertOk()->assertHeader('Content-Type', 'image/png');
+
+        $user->setRelation('branch', new Branch(['is_hq' => false]));
+        $user->branch_id = 3;
+        $this->getJson('/api/trips')->assertOk()->assertJsonPath('data', []);
+        $this->getJson('/api/trips/REQ-TEST')->assertForbidden();
+        $this->getJson($image)->assertForbidden();
+        $this->getJson('/api/reports/summary')->assertOk()->assertJsonPath('total', 0);
+
+        $user->branch_id = 2;
+        $this->getJson('/api/trips')->assertOk()->assertJsonPath('data.0.id', 'REQ-TEST');
+        $this->getJson('/api/trips/REQ-TEST')->assertOk();
+        $this->get($image)->assertOk();
         $this->getJson('/api/audit-logs')->assertOk()
             ->assertJsonFragment(['id' => 'OTP-1', 'event' => 'Drop-off OTP verified', 'actor' => 'OTP verifier', 'gps' => '16.8, 96.1'])
             ->assertJsonFragment(['id' => 'POD-1', 'event' => 'Proof of delivery submitted', 'actor' => 'Proof submitter']);

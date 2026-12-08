@@ -40,6 +40,15 @@ class Trip extends Model
         return $this->belongsTo(User::class, 'assigned_by');
     }
 
+    public function canHandoverAt(string $stage): bool
+    {
+        if (!$this->accepted_at || !in_array($this->status, ['assigned', 'in_transit'], true)) {
+            return false;
+        }
+
+        return $stage === 'pickup' ? $this->started_at === null : $this->started_at !== null;
+    }
+
     public function hasDeliveryMember(User $user): bool
     {
         return $user->is_delivery_member && $user->teams()->whereKey($this->team_id)->exists();
@@ -47,8 +56,11 @@ class Trip extends Model
 
     public function canViewHandoverProof(User $user): bool
     {
-        return $user->hasPermission('reports.view')
-            || ($this->status === 'completed' && $this->hasDeliveryMember($user));
+        if ($user->is_delivery_member) {
+            return $this->status === 'completed' && $this->hasDeliveryMember($user);
+        }
+
+        return $user->hasPermission('reports.view') && $user->canAccessBranch($this->cashRequest?->branch_id);
     }
 
     public function locations()

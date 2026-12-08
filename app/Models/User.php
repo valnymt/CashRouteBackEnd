@@ -68,6 +68,17 @@ class User extends Authenticatable
         ];
     }
 
+    public function hasGlobalBranchAccess(): bool
+    {
+        return !$this->is_delivery_member && ($this->role?->name === 'Super Admin' || $this->branch?->is_hq === true);
+    }
+
+    public function canAccessBranch(?int $branchId): bool
+    {
+        return $this->hasGlobalBranchAccess()
+            || (!$this->is_delivery_member && $branchId !== null && (int) $this->branch_id === $branchId);
+    }
+
     public function role()
     {
         return $this->belongsTo(Role::class);

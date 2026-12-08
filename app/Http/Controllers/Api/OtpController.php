@@ -56,6 +56,7 @@ class OtpController extends Controller
 
         $user = $request->user();
         $this->authorizeHandover($request, $cashRequest);
+        abort_unless($cashRequest->trip->canHandoverAt($validated['stage']), 409, 'This trip is no longer at that stage.');
         $contact = $this->handoverContact($cashRequest, $validated['stage']);
         $email = $contact['email'];
 
@@ -144,9 +145,10 @@ class OtpController extends Controller
         }
 
         $result = DB::transaction(function () use ($validated, $user) {
-            $otp = Otp::where('id', $validated['otp_id'])
-                ->lockForUpdate()
-                ->first();
+            $candidate = Otp::find($validated['otp_id']);
+            $cashRequest = $candidate ? CashRequest::whereKey($candidate->cash_request_id)->lockForUpdate()->firstOrFail() : null;
+            $trip = $cashRequest?->trip()->lockForUpdate()->first();
+            $otp = Otp::whereKey($validated['otp_id'])->lockForUpdate()->first();
 
             if (!$otp) {
                 return [
@@ -155,7 +157,6 @@ class OtpController extends Controller
                 ];
             }
 
-            $trip = $otp->cashRequest?->trip;
             $isTeamMember = $trip
                 ? DB::table('team_members')
                     ->where('team_id', $trip->team_id)
@@ -169,9 +170,9 @@ class OtpController extends Controller
                     'http' => 403,
                 ];
             }
-            if ($otp->stage === 'pickup' && $trip->status !== 'assigned') {
+            if (!$trip->canHandoverAt($otp->stage)) {
                 return [
-                    'error' => 'Pickup verification is only allowed for an assigned trip.',
+                    'error' => 'This trip is no longer at that handover stage.',
                     'http' => 422,
                 ];
             }

@@ -22,11 +22,12 @@ class TripController extends Controller
         $trip = Trip::with('cashRequest.branch')
             ->whereHas('cashRequest', fn ($query) => $query->where('reference', $reference))->firstOrFail();
         $member = $trip->hasDeliveryMember($user);
-        abort_unless($member || $user->hasPermission('monitoring.view'), 403);
+        abort_unless($member || ($user->hasPermission('monitoring.view')
+            && $user->canAccessBranch($trip->cashRequest->branch_id)), 403);
         abort_unless($trip->accepted_at && in_array($trip->status, ['assigned', 'in_transit'], true),
             409, 'Routing is available after trip acceptance.');
 
-        $pickup = $trip->status === 'assigned';
+        $pickup = $trip->started_at === null;
         $atBranch = ($trip->cashRequest->type === 'deposit') === $pickup;
         $stop = $atBranch ? $trip->cashRequest->branch : Branch::where('is_hq', true)->first();
         abort_unless($stop && $stop->lng !== null && $stop->lat !== null, 422, 'The handover stop is missing coordinates.');
@@ -36,8 +37,8 @@ class TripController extends Controller
                 'latitude' => 'nullable|required_with:longitude|numeric|between:-90,90',
                 'longitude' => 'nullable|required_with:latitude|numeric|between:-180,180',
             ]);
-            $latitude = $member ? ($data['latitude'] ?? null) : null;
-            $longitude = $member ? ($data['longitude'] ?? null) : null;
+            $latitude = ($member ? ($data['latitude'] ?? null) : null) ?? $trip->current_lat;
+            $longitude = ($member ? ($data['longitude'] ?? null) : null) ?? $trip->current_lng;
         } else {
             $latitude = $trip->current_lat;
             $longitude = $trip->current_lng;
@@ -48,7 +49,7 @@ class TripController extends Controller
         }
 
         $coordinates = sprintf('%.5F,%.5F;%.5F,%.5F', $longitude, $latitude, $stop->lng, $stop->lat);
-        $key = "trip-route:{$trip->id}:{$trip->status}";
+        $key = "trip-route:{$trip->id}:".($pickup ? 'pickup' : 'dropoff');
         $cached = Cache::get($key);
         if (($cached['coordinates'] ?? null) === $coordinates) {
             return response()->json(['data' => $cached['route']])->header('Cache-Control', 'no-store');
@@ -87,9 +88,11 @@ class TripController extends Controller
 
     public function track(Request $request, string $reference)
     {
-        abort_unless($request->user()->hasPermission('monitoring.view'), 403);
-        $trip = Trip::whereHas('cashRequest', fn ($query) => $query->where('reference', $reference))
+        $user = $request->user();
+        abort_unless($user->hasPermission('monitoring.view'), 403);
+        $trip = Trip::with('cashRequest')->whereHas('cashRequest', fn ($query) => $query->where('reference', $reference))
             ->firstOrFail();
+        abort_unless($user->canAccessBranch($trip->cashRequest->branch_id), 403);
         $points = $trip->locations()->reorder('recorded_at', 'desc')->orderByDesc('id')
             ->limit(500)->get(['lat', 'lng'])->reverse()->values();
 
@@ -114,8 +117,7 @@ class TripController extends Controller
                 'You must belong to the accepted delivery team.');
 
             $pickup = $data['stage'] === 'pickup';
-            $expectedStatus = $pickup ? 'assigned' : 'in_transit';
-            abort_unless($trip->status === $expectedStatus, 409, 'This trip is no longer at that stage.');
+            abort_unless($trip->canHandoverAt($data['stage']), 409, 'This trip is no longer at that stage.');
 
             $column = $pickup ? 'arrived_pickup_at' : 'arrived_dropoff_at';
             if ($trip->{$column}) {
@@ -158,33 +160,22 @@ class TripController extends Controller
 
         $user = $request->user();
 
-        $trip = Trip::whereHas(
-            'cashRequest',
-            fn ($query) => $query->where('reference', $reference)
-        )->firstOrFail();
+        $recordedAt = DB::transaction(function () use ($reference, $user, $data) {
+            $cashRequest = CashRequest::where('reference', $reference)->lockForUpdate()->firstOrFail();
+            $trip = $cashRequest->trip()->lockForUpdate()->firstOrFail();
+            abort_unless($trip->hasDeliveryMember($user), 403, 'You are not a member of the team assigned to this trip.');
+            $leaderId = $trip->team->leader_user_id;
+            abort_if($leaderId && (int) $leaderId !== (int) $user->id, 403, 'The team lead shares the trip location.');
+            abort_unless($trip->accepted_at && in_array($trip->status, ['assigned', 'in_transit'], true),
+                409, 'GPS updates are only accepted for trips in transit.');
 
-        // Verify that the user belongs to the assigned delivery team.
-        $isTeamMember = DB::table('team_members')
-            ->where('team_id', $trip->team_id)
-            ->where('user_id', $user->id)
-            ->exists();
+            // An assignment accepted before the status change can resume without a data migration.
+            if ($trip->status === 'assigned') {
+                $cashRequest->update(['status' => 'in_transit']);
+                $trip->status = 'in_transit';
+            }
 
-        abort_unless(
-            $user->is_delivery_member && $isTeamMember,
-            403,
-            'You are not a member of the team assigned to this trip.'
-        );
-
-        // Only track trips that have actually started.
-        abort_unless(
-            $trip->status === 'in_transit',
-            409,
-            'GPS updates are only accepted for trips in transit.'
-        );
-
-        $recordedAt = now();
-
-        DB::transaction(function () use ($trip, $data, $recordedAt) {
+            $recordedAt = now();
             $trip->update([
                 'current_lat'  => $data['latitude'],
                 'current_lng'  => $data['longitude'],
@@ -197,6 +188,7 @@ class TripController extends Controller
                 'accuracy_m'  => $data['accuracy'] ?? null,
                 'recorded_at' => $recordedAt,
             ]);
+            return $recordedAt;
         });
         
         return response()->json([

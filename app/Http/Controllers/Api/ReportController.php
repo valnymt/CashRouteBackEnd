@@ -73,8 +73,9 @@ public function trips(Request $request)
             $q->whereNotNull('completed_at');
         }
     } else {
+        abort_unless($user->hasPermission('requests.view') || $user->hasPermission('reports.view'), 403);
         $q->whereNotNull('completed_at');
-        if ($user->role?->name !== 'Super Admin' && !$user->branch?->is_hq) {
+        if (!$user->hasGlobalBranchAccess()) {
             abort_if(!$user->branch_id, 403, 'Your account has no assigned branch.');
             $q->whereHas('cashRequest', fn ($query) => $query->where('branch_id', $user->branch_id));
         }
@@ -111,12 +112,7 @@ public function liveTrips(Request $request)
 {
     $user = $request->user();
 
-    // Mobile delivery users cannot access portal monitoring.
-    abort_if(
-        $user->is_delivery_member,
-        403,
-        'This endpoint is for Admin Portal users.'
-    );
+    abort_unless(!$user->is_delivery_member && $user->hasPermission('monitoring.view'), 403);
 
     $request->attributes->set(
         'hqBranch',
@@ -129,10 +125,7 @@ public function liveTrips(Request $request)
     ])
         ->whereIn('status', ['assigned', 'in_transit']);
 
-    $isGlobal = $user->role?->name === 'Super Admin'
-        || $user->branch?->is_hq;
-
-    if (!$isGlobal) {
+    if (!$user->hasGlobalBranchAccess()) {
         abort_if(!$user->branch_id, 403, 'Your account has no assigned branch.');
 
         $query->whereHas('cashRequest', function ($q) use ($user) {
@@ -175,23 +168,9 @@ public function showTrip(string $reference)
         'You are not authorized to view this trip.'
     );
 
-    // Super Admin and HQ staff can access all branches.
-    $isGlobal = $user->role?->name === 'Super Admin'
-        || $user->branch?->is_hq;
-
-    // Other portal users can only access their own branch.
-    if (!$user->is_delivery_member && !$isGlobal) {
-        abort_if(
-            !$user->branch_id,
-            403,
-            'Your account has no assigned branch.'
-        );
-
-        abort_unless(
-            (int) $trip->cashRequest->branch_id === (int) $user->branch_id,
-            403,
-            'You are not authorized to view this trip.'
-        );
+    if (!$user->is_delivery_member) {
+        abort_unless(($user->hasPermission('requests.view') || $user->hasPermission('reports.view'))
+            && $user->canAccessBranch($trip->cashRequest->branch_id), 403, 'You are not authorized to view this trip.');
     }
 
     // Preserve existing Admin Portal detail information.
@@ -245,7 +224,13 @@ public function showTrip(string $reference)
     /** GET /api/reports/summary — totals and status breakdown. */
     public function summary(Request $request)
     {
+        $user = $request->user();
+        abort_unless(!$user->is_delivery_member && $user->hasPermission('reports.view'), 403);
         $q = CashRequest::query();
+        if (!$user->hasGlobalBranchAccess()) {
+            abort_if(!$user->branch_id, 403);
+            $q->where('branch_id', $user->branch_id);
+        }
 
         if ($request->filled('date_from')) {
             $q->whereDate('created_at', '>=', $request->date_from);

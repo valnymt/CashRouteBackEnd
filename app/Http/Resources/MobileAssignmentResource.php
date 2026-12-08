@@ -76,6 +76,9 @@ class MobileAssignmentResource extends JsonResource
                 && $member->is_active && $member->is_delivery_member && $member->role?->name === 'Custodian') === true
                 && (int) $team->leader_user_id === (int) $request->user()?->id
                 && $cashRequest->trip?->accepted_at === null,
+            'can_share_location' => $team && (!$team->leader_user_id || (int) $team->leader_user_id === (int) $request->user()?->id),
+            'dropoff_verified' => $cashRequest->verifiedHandoverOtps->contains('stage', 'dropoff'),
+            'pickup_verified' => $cashRequest->trip?->started_at !== null,
             'accepted_at' => $cashRequest->trip?->accepted_at?->toIso8601String(),
         ];
     }

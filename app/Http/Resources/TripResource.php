@@ -124,6 +124,7 @@ class TripResource extends JsonResource
         return [
             'timeline' => $events,
             'teamRoster' => $this->when($includeActors, $roster),
+            'pickupVerified' => $started !== null,
             'startedAt' => $started?->toIso8601String(),
             'requestedDate' => $cr?->requested_date?->toDateString(),
             'dueAt' => $cr?->due_at?->toIso8601String(),
